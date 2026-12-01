@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Drum Machine</title>
+  </head>
+  <body>
+    <main id="app">
+      <header>
+        <h1>Drum Machine</h1>
+        <div class="controls">
+          <button id="play" type="button">Play</button>
+          <label>BPM <input id="bpm" type="number" min="40" max="240" value="110" /></label>
+          <label>Steps / group <input id="steps" type="number" min="1" max="12" value="4" /></label>
+          <label>Swing <input id="swing" type="range" min="0" max="0.5" step="0.01" value="0" /></label>
+          <button id="clear" type="button">Clear</button>
+        </div>
+        <div class="controls export">
+          <label>Bars <input id="bars" type="number" min="1" max="64" value="4" /></label>
+          <button id="export-midi" type="button">Export MIDI</button>
+          <button id="export-wav" type="button">Export WAV</button>
+        </div>
+      </header>
+      <section id="grid"></section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
