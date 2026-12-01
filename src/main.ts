@@ -41,6 +41,7 @@ function clearPlayhead() {
 
 function renderGrid() {
   grid.replaceChildren();
+  densitySliders = [];
   stepCells = Array.from({ length: totalSteps }, () => []);
   lastStep = -1;
 
@@ -116,22 +117,19 @@ function renderGrid() {
     const density = document.createElement("input");
     density.type = "range";
     density.min = "0";
-    density.max = "2";
-    density.step = "0.05";
-    density.value = String(rowDensity[ti]);
+    density.step = "1";
     density.className = "density";
     density.setAttribute("aria-label", `${track.name} density`);
-    const showDensity = () => (density.title = `Density ${Math.round(rowDensity[ti] * 100)}%`);
-    showDensity();
     density.addEventListener("input", () => {
-      rowDensity[ti] = Number(density.value);
-      showDensity();
-      applyDensity(ti);
+      setRowCount(ti, Number(density.value));
+      syncDensitySliders();
     });
+    densitySliders[ti] = density;
 
     row.append(dice, mini("dens", density), mini("vol", vol), mute);
     grid.append(row);
   });
+  syncDensitySliders();
 }
 
 /** Wraps a slider with a small caption so the two sliders in each row are told apart. */
@@ -143,35 +141,44 @@ function mini(caption: string, input: HTMLInputElement) {
 }
 
 // ---- Density & randomize ----
-// Multipliers on each drum's built-in density: one per row, plus one global.
-const rowDensity = tracks.map(() => 1);
-let globalDensity = 1;
+// A row's density slider IS its note count: 0 = no notes, max = every step on.
+//
+// Each row keeps its steps in a ranked order with every "on" step ahead of every
+// "off" step. Setting the slider to k turns on exactly the first k steps, so
+// dragging up adds notes, dragging down removes them, and the same notes come
+// back each time. Painting a note keeps this true by moving it to the boundary.
+let order: number[][] = [];
 
-/** Current chance (0–1) of a hit at this cell. */
-function chance(ti: number, s: number) {
+/** How likely a step is to get a hit, by drum: the first step of each group vs the rest. */
+function weight(ti: number, s: number) {
   const { beat, offbeat } = tracks[ti].density;
-  const base = s % stepsPerGroup === 0 ? beat : offbeat;
-  return Math.min(1, base * rowDensity[ti] * globalDensity);
+  return s % stepsPerGroup === 0 ? beat : offbeat;
 }
 
 /**
- * Every cell has a fixed random threshold, and it is on when threshold < chance.
- * Moving a density slider re-evaluates this, so raising density only ever adds
- * notes and lowering it only removes them — the same ones come back each time.
+ * Builds a row's order from its current pattern. Within the "on" and "off"
+ * groups, steps are shuffled with a bias toward each drum's likely steps, so
+ * raising density adds e.g. kicks on group starts first and lowering it
+ * removes the unlikely ones first.
  */
-let thresholds: number[][] = [];
-
-/** A threshold that agrees with the cell's current state, so nothing jumps until density moves. */
-function fitThreshold(ti: number, s: number) {
-  const p = chance(ti, s);
-  thresholds[ti][s] = pattern[ti][s] ? Math.random() * p : p + Math.random() * (1 - p);
+function buildOrder(ti: number) {
+  // Weighted shuffle: lower key = more likely, so it sorts earlier
+  const key = pattern[ti].map((_, s) => -Math.log(1 - Math.random()) / Math.max(weight(ti, s), 1e-6));
+  const byKey = (a: number, b: number) => key[a] - key[b];
+  const steps = [...pattern[ti].keys()];
+  order[ti] = [
+    ...steps.filter((s) => pattern[ti][s]).sort(byKey),
+    ...steps.filter((s) => !pattern[ti][s]).sort(byKey),
+  ];
 }
 
-function fitAllThresholds() {
-  thresholds = pattern.map((row) => row.map(() => 0));
-  pattern.forEach((row, ti) => row.forEach((_, s) => fitThreshold(ti, s)));
+function buildAllOrders() {
+  order = [];
+  tracks.forEach((_, ti) => buildOrder(ti));
 }
-fitAllThresholds();
+buildAllOrders();
+
+const countOn = (ti: number) => pattern[ti].filter(Boolean).length;
 
 function updateRowCells(ti: number) {
   grid.children[ti]
@@ -179,31 +186,48 @@ function updateRowCells(ti: number) {
     .forEach((c, s) => c.classList.toggle("on", pattern[ti][s]));
 }
 
-/** Re-applies density to a row using its existing thresholds. */
-function applyDensity(ti: number) {
-  pattern[ti].forEach((_, s) => (pattern[ti][s] = thresholds[ti][s] < chance(ti, s)));
+/** Turns on exactly the first `count` steps of the row's order. */
+function setRowCount(ti: number, count: number) {
+  pattern[ti].fill(false);
+  order[ti].slice(0, count).forEach((s) => (pattern[ti][s] = true));
   updateRowCells(ti);
 }
 
-// Range of the random density each roll picks (same scale as the sliders)
+// Slider elements, refreshed by renderGrid
+let densitySliders: HTMLInputElement[] = [];
+const globalDensityInput = document.querySelector<HTMLInputElement>("#density")!;
+let draggingGlobal = false;
+
+/** Moves every density slider to match the notes actually in the grid. */
+function syncDensitySliders() {
+  let on = 0;
+  densitySliders.forEach((slider, ti) => {
+    const n = countOn(ti);
+    on += n;
+    slider.max = String(totalSteps);
+    slider.value = String(n);
+    slider.title = `${n} / ${totalSteps} notes`;
+  });
+  const cells = tracks.length * totalSteps;
+  globalDensityInput.max = String(cells);
+  globalDensityInput.title = `${on} / ${cells} notes`;
+  if (!draggingGlobal) globalDensityInput.value = String(on);
+}
+
+// Range of the random density each roll picks, relative to the drum's built-in chances
 const ROLL_DENSITY_MIN = 0.25;
 const ROLL_DENSITY_MAX = 2;
 
-/**
- * Rolls a new row at a random density of its own — the sliders don't affect it.
- * Afterwards the sliders thin out or fill in from this new pattern.
- */
+/** Rolls a new row at a random density of its own, biased by the drum's character. */
 function randomizeTrack(ti: number) {
-  const { beat, offbeat } = tracks[ti].density;
   const scale = ROLL_DENSITY_MIN + Math.random() * (ROLL_DENSITY_MAX - ROLL_DENSITY_MIN);
   const row = pattern[ti];
-  row.forEach(
-    (_, s) => (row[s] = Math.random() < (s % stepsPerGroup === 0 ? beat : offbeat) * scale),
-  );
+  row.forEach((_, s) => (row[s] = Math.random() < weight(ti, s) * scale));
   // Never leave the row empty: that reads as "the button did nothing"
   if (!row.includes(true)) row[Math.floor(Math.random() * totalSteps)] = true;
-  row.forEach((_, s) => fitThreshold(ti, s));
+  buildOrder(ti);
   updateRowCells(ti);
+  syncDensitySliders();
 }
 
 // ---- Click-and-drag painting ----
@@ -211,8 +235,14 @@ function setCell(cell: HTMLElement, on: boolean) {
   const ti = Number(cell.dataset.track);
   const s = Number(cell.dataset.step);
   pattern[ti][s] = on;
-  fitThreshold(ti, s);
   cell.classList.toggle("on", on);
+  // Move the step to the on/off boundary: a note just added is the first to go
+  // when density drops, and a note just erased is the first to come back.
+  const list = order[ti];
+  list.splice(list.indexOf(s), 1);
+  const n = countOn(ti);
+  list.splice(on ? n - 1 : n, 0, s);
+  syncDensitySliders();
 }
 
 function cellAt(x: number, y: number): HTMLElement | null {
@@ -296,7 +326,7 @@ function setStepsPerGroup(n: number) {
     });
     return next;
   });
-  fitAllThresholds();
+  buildAllOrders();
 
   // If playing, switch over at the start of the next bar so it stays in time
   const playing = transport.state === "started";
@@ -349,11 +379,33 @@ stepsInput.addEventListener("change", () => {
   setStepsPerGroup(n);
 });
 
-const globalDensityInput = document.querySelector<HTMLInputElement>("#density")!;
+// The global slider scales every row together, keeping their relative busyness:
+// rows fill toward full as it rises and thin toward empty as it falls.
+// Row counts are taken when a drag starts so rounding doesn't drift mid-drag.
+let globalStart: { fractions: number[]; g0: number } | null = null;
+
 globalDensityInput.addEventListener("input", () => {
-  globalDensity = Number(globalDensityInput.value);
-  globalDensityInput.title = `Density ${Math.round(globalDensity * 100)}%`;
-  tracks.forEach((_, ti) => applyDensity(ti));
+  if (!globalStart) {
+    const fractions = tracks.map((_, ti) => countOn(ti) / totalSteps);
+    globalStart = { fractions, g0: fractions.reduce((a, b) => a + b, 0) / tracks.length };
+  }
+  draggingGlobal = true;
+  const { fractions, g0 } = globalStart;
+  const g1 = Number(globalDensityInput.value) / Number(globalDensityInput.max);
+  fractions.forEach((f, ti) => {
+    const next =
+      g1 >= g0
+        ? g0 < 1 ? f + ((1 - f) * (g1 - g0)) / (1 - g0) : 1
+        : g0 > 0 ? (f * g1) / g0 : 0;
+    setRowCount(ti, Math.round(next * totalSteps));
+  });
+  syncDensitySliders();
+});
+
+globalDensityInput.addEventListener("change", () => {
+  globalStart = null;
+  draggingGlobal = false;
+  syncDensitySliders(); // snap the thumb to the real note count
 });
 
 document.querySelector("#randomize-all")!.addEventListener("click", () => {
@@ -399,8 +451,9 @@ wavBtn.addEventListener("click", async () => {
 
 document.querySelector("#clear")!.addEventListener("click", () => {
   pattern.forEach((row) => row.fill(false));
-  fitAllThresholds();
+  buildAllOrders();
   document.querySelectorAll(".cell.on").forEach((c) => c.classList.remove("on"));
+  syncDensitySliders();
 });
 
 // Spacebar toggles play
