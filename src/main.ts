@@ -105,14 +105,113 @@ function renderGrid() {
       mute.classList.toggle("active", track.channel.mute);
     });
 
-    row.append(vol, mute);
+    const dice = document.createElement("button");
+    dice.type = "button";
+    dice.className = "dice";
+    dice.textContent = "⚄";
+    dice.title = `Randomize ${track.name}`;
+    dice.setAttribute("aria-label", `Randomize ${track.name}`);
+    dice.addEventListener("click", () => randomizeTrack(ti));
+
+    const density = document.createElement("input");
+    density.type = "range";
+    density.min = "0";
+    density.max = "2";
+    density.step = "0.05";
+    density.value = String(rowDensity[ti]);
+    density.className = "density";
+    density.setAttribute("aria-label", `${track.name} density`);
+    const showDensity = () => (density.title = `Density ${Math.round(rowDensity[ti] * 100)}%`);
+    showDensity();
+    density.addEventListener("input", () => {
+      rowDensity[ti] = Number(density.value);
+      showDensity();
+      applyDensity(ti);
+    });
+
+    row.append(dice, mini("dens", density), mini("vol", vol), mute);
     grid.append(row);
   });
 }
 
+/** Wraps a slider with a small caption so the two sliders in each row are told apart. */
+function mini(caption: string, input: HTMLInputElement) {
+  const label = document.createElement("label");
+  label.className = "mini";
+  label.append(caption, input);
+  return label;
+}
+
+// ---- Density & randomize ----
+// Multipliers on each drum's built-in density: one per row, plus one global.
+const rowDensity = tracks.map(() => 1);
+let globalDensity = 1;
+
+/** Current chance (0–1) of a hit at this cell. */
+function chance(ti: number, s: number) {
+  const { beat, offbeat } = tracks[ti].density;
+  const base = s % stepsPerGroup === 0 ? beat : offbeat;
+  return Math.min(1, base * rowDensity[ti] * globalDensity);
+}
+
+/**
+ * Every cell has a fixed random threshold, and it is on when threshold < chance.
+ * Moving a density slider re-evaluates this, so raising density only ever adds
+ * notes and lowering it only removes them — the same ones come back each time.
+ */
+let thresholds: number[][] = [];
+
+/** A threshold that agrees with the cell's current state, so nothing jumps until density moves. */
+function fitThreshold(ti: number, s: number) {
+  const p = chance(ti, s);
+  thresholds[ti][s] = pattern[ti][s] ? Math.random() * p : p + Math.random() * (1 - p);
+}
+
+function fitAllThresholds() {
+  thresholds = pattern.map((row) => row.map(() => 0));
+  pattern.forEach((row, ti) => row.forEach((_, s) => fitThreshold(ti, s)));
+}
+fitAllThresholds();
+
+function updateRowCells(ti: number) {
+  grid.children[ti]
+    ?.querySelectorAll<HTMLElement>(".cell")
+    .forEach((c, s) => c.classList.toggle("on", pattern[ti][s]));
+}
+
+/** Re-applies density to a row using its existing thresholds. */
+function applyDensity(ti: number) {
+  pattern[ti].forEach((_, s) => (pattern[ti][s] = thresholds[ti][s] < chance(ti, s)));
+  updateRowCells(ti);
+}
+
+// Range of the random density each roll picks (same scale as the sliders)
+const ROLL_DENSITY_MIN = 0.25;
+const ROLL_DENSITY_MAX = 2;
+
+/**
+ * Rolls a new row at a random density of its own — the sliders don't affect it.
+ * Afterwards the sliders thin out or fill in from this new pattern.
+ */
+function randomizeTrack(ti: number) {
+  const { beat, offbeat } = tracks[ti].density;
+  const scale = ROLL_DENSITY_MIN + Math.random() * (ROLL_DENSITY_MAX - ROLL_DENSITY_MIN);
+  const row = pattern[ti];
+  row.forEach(
+    (_, s) => (row[s] = Math.random() < (s % stepsPerGroup === 0 ? beat : offbeat) * scale),
+  );
+  // Never leave the row empty: that reads as "the button did nothing"
+  if (!row.includes(true)) row[Math.floor(Math.random() * totalSteps)] = true;
+  row.forEach((_, s) => fitThreshold(ti, s));
+  updateRowCells(ti);
+}
+
 // ---- Click-and-drag painting ----
 function setCell(cell: HTMLElement, on: boolean) {
-  pattern[Number(cell.dataset.track)][Number(cell.dataset.step)] = on;
+  const ti = Number(cell.dataset.track);
+  const s = Number(cell.dataset.step);
+  pattern[ti][s] = on;
+  fitThreshold(ti, s);
   cell.classList.toggle("on", on);
 }
 
@@ -197,6 +296,7 @@ function setStepsPerGroup(n: number) {
     });
     return next;
   });
+  fitAllThresholds();
 
   // If playing, switch over at the start of the next bar so it stays in time
   const playing = transport.state === "started";
@@ -249,6 +349,17 @@ stepsInput.addEventListener("change", () => {
   setStepsPerGroup(n);
 });
 
+const globalDensityInput = document.querySelector<HTMLInputElement>("#density")!;
+globalDensityInput.addEventListener("input", () => {
+  globalDensity = Number(globalDensityInput.value);
+  globalDensityInput.title = `Density ${Math.round(globalDensity * 100)}%`;
+  tracks.forEach((_, ti) => applyDensity(ti));
+});
+
+document.querySelector("#randomize-all")!.addEventListener("click", () => {
+  tracks.forEach((_, ti) => randomizeTrack(ti));
+});
+
 // ---- Export ----
 const barsInput = document.querySelector<HTMLInputElement>("#bars")!;
 
@@ -288,6 +399,7 @@ wavBtn.addEventListener("click", async () => {
 
 document.querySelector("#clear")!.addEventListener("click", () => {
   pattern.forEach((row) => row.fill(false));
+  fitAllThresholds();
   document.querySelectorAll(".cell.on").forEach((c) => c.classList.remove("on"));
 });
 

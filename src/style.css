@@ -61,12 +61,29 @@ button {
 }
 
 .export {
+  margin-left: auto;
+}
+
+.random {
   width: 100%;
-  justify-content: flex-end;
+}
+
+.mini {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+.density,
+.vol {
+  width: 70px;
 }
 
 #play,
 #clear,
+#randomize-all,
 #export-midi,
 #export-wav {
   background: var(--cell);
@@ -130,8 +147,20 @@ button {
   box-shadow: inset 0 0 0 32px var(--playing);
 }
 
-.vol {
-  width: 80px;
+.dice {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 4px;
+  background: var(--cell);
+  color: var(--text);
+  font-size: 1.1rem;
+  line-height: 1;
+}
+
+.dice:hover {
+  background: var(--on);
+  color: #16171b;
 }
 
 .mute {

@@ -4,6 +4,11 @@ export interface Track {
   name: string;
   /** General MIDI drum note, used for MIDI export (Logic drum kits follow this map) */
   midiNote: number;
+  /**
+   * Chance (0–1) of a hit when randomizing: `beat` for the first step of each
+   * group, `offbeat` for the rest. Shapes each drum's character.
+   */
+  density: { beat: number; offbeat: number };
   channel: Tone.Channel;
   trigger: (time: number) => void;
 }
@@ -64,18 +69,18 @@ export function createTracks(): Track[] {
   }).connect(tomCh);
 
   return [
-    { name: "Kick", midiNote: 36, channel: kickCh, trigger: (t) => kick.triggerAttackRelease("C1", "8n", t) },
+    { name: "Kick", density: { beat: 0.7, offbeat: 0.15 }, midiNote: 36, channel: kickCh, trigger: (t) => kick.triggerAttackRelease("C1", "8n", t) },
     {
-      name: "Snare", midiNote: 38,
+      name: "Snare", density: { beat: 0.4, offbeat: 0.12 }, midiNote: 38,
       channel: snareCh,
       trigger: (t) => {
         snareNoise.triggerAttackRelease("16n", t);
         snareBody.triggerAttackRelease("G2", "16n", t);
       },
     },
-    { name: "Clap", midiNote: 39, channel: clapCh, trigger: (t) => clap.triggerAttackRelease("16n", t) },
-    { name: "Hi-hat", midiNote: 42, channel: hatCh, trigger: (t) => hat.triggerAttackRelease("C6", "32n", t) },
-    { name: "Open hat", midiNote: 46, channel: openHatCh, trigger: (t) => openHat.triggerAttackRelease("C6", "8n", t) },
-    { name: "Tom", midiNote: 45, channel: tomCh, trigger: (t) => tom.triggerAttackRelease("G1", "8n", t) },
+    { name: "Clap", density: { beat: 0.25, offbeat: 0.1 }, midiNote: 39, channel: clapCh, trigger: (t) => clap.triggerAttackRelease("16n", t) },
+    { name: "Hi-hat", density: { beat: 0.85, offbeat: 0.5 }, midiNote: 42, channel: hatCh, trigger: (t) => hat.triggerAttackRelease("C6", "32n", t) },
+    { name: "Open hat", density: { beat: 0.15, offbeat: 0.1 }, midiNote: 46, channel: openHatCh, trigger: (t) => openHat.triggerAttackRelease("C6", "8n", t) },
+    { name: "Tom", density: { beat: 0.1, offbeat: 0.12 }, midiNote: 45, channel: tomCh, trigger: (t) => tom.triggerAttackRelease("G1", "8n", t) },
   ];
 }
