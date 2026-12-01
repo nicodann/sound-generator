@@ -456,10 +456,12 @@ document.querySelector("#clear")!.addEventListener("click", () => {
   syncDensitySliders();
 });
 
-// Spacebar toggles play
+// Spacebar toggles play — anywhere except while typing in a text/number box
+// (sliders keep focus after a drag, so they must not swallow it)
 document.addEventListener("keydown", (e) => {
-  if (e.code === "Space" && !(e.target instanceof HTMLInputElement)) {
-    e.preventDefault();
-    playBtn.click();
-  }
+  if (e.code !== "Space" || e.repeat) return;
+  const t = e.target;
+  if (t instanceof HTMLInputElement && t.type !== "range") return;
+  e.preventDefault();
+  playBtn.click();
 });
