@@ -143,7 +143,7 @@ button {
   background: var(--on);
 }
 
-.cell.playing {
+.cell[data-playing] {
   box-shadow: inset 0 0 0 32px var(--playing);
 }
 
@@ -176,4 +176,8 @@ button {
 .mute.active {
   background: #c43d3d;
   color: white;
+}
+
+.loading {
+  color: var(--muted);
 }
