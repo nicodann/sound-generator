@@ -3,15 +3,28 @@ import { createTracks, type Track } from "./drums";
 import { GROUPS } from "../pattern";
 
 /**
- * Owns the Tone.js transport, drum synths and step sequencer. It runs outside
- * React: it reads the current pattern through `getRows` on every step, so
- * React re-renders never touch audio timing.
+ * Owns the drum synths and the step clock. It runs outside React: it reads the
+ * current pattern through `getRows` on every step, so React re-renders never
+ * touch audio timing.
+ *
+ * Timing uses a Tone.Clock that ticks once per step (rate = steps per second),
+ * not the Transport. The Transport counts in whole ticks per beat, so group sizes
+ * that don't divide its resolution (7, 11, 13…) can't be scheduled on it; the
+ * clock is exact for any group size and only does work once per step.
  */
 export class DrumEngine {
   readonly tracks: Track[];
-  readonly transport = Tone.getTransport();
-  private sequence: Tone.Sequence<number>;
+  private clock: Tone.Clock;
+  private bpm = 110;
+  private swing = 0;
   private stepsPerGroup: number;
+  /** Position within the bar of the next step to play */
+  private step = 0;
+  /**
+   * A group-size change waiting for the next bar line, with a copy of the
+   * pattern as it was, so the current bar finishes exactly as it sounded.
+   */
+  private pending: { stepsPerGroup: number; rows: boolean[][] } | null = null;
 
   constructor(
     private getRows: () => boolean[][],
@@ -19,100 +32,96 @@ export class DrumEngine {
     /** Called in sync with the audio for the playhead; null when stopped. */
     private onStep: (step: number | null) => void,
   ) {
-    // Ticks per beat. 27720 = lcm(1..12), so every group size from 1 to 12
-    // divides a beat into a whole number of ticks and timing stays exact.
-    this.transport.PPQ = 27720;
-    this.transport.bpm.value = 110;
-    this.tracks = createTracks();
     this.stepsPerGroup = stepsPerGroup;
-    this.sequence = this.buildSequence(0);
-    this.applySwingSubdivision();
+    this.tracks = createTracks();
+    // Note lengths like "8n" in the drum sounds follow the Transport tempo
+    Tone.getTransport().bpm.value = this.bpm;
+    this.clock = new Tone.Clock((time) => this.tick(time), this.stepsPerSecond());
   }
 
   get playing() {
-    return this.transport.state === "started";
+    return this.clock.state === "started";
   }
 
   async togglePlay(): Promise<boolean> {
     await Tone.start(); // audio can only start after a user gesture
     if (this.playing) {
-      this.transport.stop();
+      this.clock.stop();
+      // A switch that was waiting for the bar line can happen right away
+      if (this.pending) this.applyGroupSize(this.pending.stepsPerGroup);
+      this.pending = null;
+      // Playhead updates already queued slightly ahead would re-light a cell after this
+      Tone.getDraw().cancel(0);
       this.onStep(null);
     } else {
-      this.transport.start();
+      this.step = 0;
+      this.clock.start();
     }
     return this.playing;
   }
 
   setBpm(bpm: number) {
-    this.transport.bpm.rampTo(bpm, 0.1);
+    this.bpm = bpm;
+    Tone.getTransport().bpm.value = bpm;
+    this.clock.frequency.rampTo(this.stepsPerSecond(), 0.1);
   }
 
+  /** 0–0.5: how late every other step is pushed */
   setSwing(amount: number) {
-    this.transport.swing = amount;
+    this.swing = amount;
   }
 
   /**
-   * Switches the sequencer to a new group size. Call it BEFORE the pattern
-   * changes: the outgoing sequence keeps a copy of the current rows, so if it is
-   * playing it can finish its bar in time before the new one takes over.
+   * Switches to a new group size. Call it BEFORE the pattern changes: while
+   * playing, the current bar finishes from a copy of the current pattern and
+   * the new size starts on the next bar line, so the beat never stumbles.
    */
   setStepsPerGroup(n: number) {
-    if (n === this.stepsPerGroup) return;
-    const frozenRows = this.getRows();
-    const old = this.sequence;
-    this.stepsPerGroup = n;
-
-    let startTick = 0;
+    const target = this.pending?.stepsPerGroup ?? this.stepsPerGroup;
+    if (n === target) return;
     if (this.playing) {
-      const barTicks = GROUPS * this.transport.PPQ;
-      startTick = (Math.floor(this.transport.ticks / barTicks) + 1) * barTicks;
-      old.stop(`${startTick}i`);
-      // The old sequence plays its last bar from the frozen copy
-      old.callback = this.stepCallback(() => frozenRows, false);
-      this.transport.scheduleOnce(() => old.dispose(), `${startTick + 1}i`);
+      this.pending = { stepsPerGroup: n, rows: this.pending?.rows ?? this.getRows() };
     } else {
-      old.dispose();
+      this.applyGroupSize(n);
     }
-    this.sequence = this.buildSequence(startTick);
-    this.applySwingSubdivision();
   }
 
   dispose() {
-    this.transport.stop();
-    this.transport.cancel();
-    this.sequence.dispose();
+    this.clock.dispose();
     this.tracks.forEach((t) => t.dispose());
   }
 
-  private stepTicks() {
-    return this.transport.PPQ / this.stepsPerGroup;
+  private stepsPerSecond() {
+    return (this.bpm / 60) * this.stepsPerGroup;
   }
 
-  private stepCallback(rows: () => boolean[][], drawPlayhead: boolean) {
-    return (time: number, step: number) => {
-      const current = rows();
-      this.tracks.forEach((track, ti) => {
-        if (current[ti]?.[step]) track.trigger(time);
-      });
-      if (drawPlayhead) Tone.getDraw().schedule(() => this.onStep(step), time);
-    };
+  private applyGroupSize(n: number, time?: number) {
+    this.stepsPerGroup = n;
+    if (time === undefined) this.clock.frequency.value = this.stepsPerSecond();
+    else this.clock.frequency.setValueAtTime(this.stepsPerSecond(), time);
   }
 
-  private buildSequence(startTick: number) {
-    const total = GROUPS * this.stepsPerGroup;
-    const seq = new Tone.Sequence(
-      this.stepCallback(this.getRows, true),
-      [...Array(total).keys()],
-      `${this.stepTicks()}i`,
-    );
-    seq.start(`${startTick}i`);
-    return seq;
-  }
+  private tick(time: number) {
+    // At the bar line, take on a pending group size; the next tick follows the new rate
+    if (this.step === 0 && this.pending) {
+      this.applyGroupSize(this.pending.stepsPerGroup, time);
+      this.pending = null;
+    }
 
-  private applySwingSubdivision() {
-    // Swing pushes every other step late, so tie it to the current step length.
-    // (Tone's types only list note names like "16n", but any tick value works.)
-    this.transport.swingSubdivision = `${this.stepTicks()}i` as Tone.Unit.Subdivision;
+    const step = this.step;
+    const rows = this.pending?.rows ?? this.getRows();
+    // Swing: odd steps land late by swing × 2/3 of a step (same as the exports)
+    const stepDuration = 60 / this.bpm / this.stepsPerGroup;
+    const at = step % 2 === 1 ? time + this.swing * (2 / 3) * stepDuration : time;
+
+    this.tracks.forEach((track, ti) => {
+      if (rows[ti]?.[step]) track.trigger(at);
+    });
+    // While finishing a bar at the old size, the grid already shows the new
+    // layout, so the playhead would point at the wrong cells: hide it until then
+    const shown = this.pending ? null : step;
+    Tone.getDraw().schedule(() => this.onStep(shown), at);
+
+    this.step = (step + 1) % (GROUPS * this.stepsPerGroup);
   }
 }

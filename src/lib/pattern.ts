@@ -4,7 +4,7 @@
  */
 
 export const GROUPS = 4;
-export const MAX_STEPS_PER_GROUP = 12;
+export const MAX_STEPS_PER_GROUP = 14;
 
 /** How likely a drum is to hit on the first step of a group vs the other steps (0–1). */
 export interface Density {
